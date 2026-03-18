@@ -1,0 +1,15 @@
+{
+  "lead_id": 36503592,
+  "event_ids": [
+    "01kfz6cdndq5q1d2h3nre4h72j",
+    "01kfwm01cdfztp8hhfyv48s94e",
+    "01kfx45q6svhb1px8nn057g16m",
+    "01kfz3f9zrc9g6mgk3w8paq4tn",
+    "01kfz40b22wgg3j4xpk3rmwg09"
+  ],
+  "email_filter": {
+    "mode": "all",
+    "emails": []
+  }
+}
+

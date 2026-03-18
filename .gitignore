@@ -1,0 +1,31 @@
+# Secrets / credentials
+tokens.json
+amo_tokens.json
+config/settings.py
+config/credentials*.json
+config/*token*.json
+
+# Archived secrets/dumps
+archive/amo_tokens.json
+archive/dumps/
+archive/logs/
+archive/build/
+archive/builds/
+archive/dist/
+archive/notebooks/
+archive/gui/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local exports / artifacts
+output/
+*.xlsx
+*.csv
+
+# OS/filesystem
+.DS_Store
+
