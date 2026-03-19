@@ -14,6 +14,15 @@ class AmoConfig:
     access_token: str
 
 
+TARGET_PIPELINES = [
+    "Предквалификация",
+    "Потенциальный пользователь",
+    "Действующий пользователь",
+    "Подписка на обновления",
+    "Потенциальный партнер",
+    "Действующий партнер",
+]
+
 LEAD_CUSTOM_FIELDS = {
     "Какая в целом стоит задача?": 719322,
     "Квалификация ЗАДАЧИ": 719320,
@@ -66,22 +75,22 @@ def iter_pipelines(cfg: AmoConfig) -> Iterable[Dict[str, Any]]:
     yield from data.get("_embedded", {}).get("pipelines", [])
 
 
-def find_pipeline_id(cfg: AmoConfig, pipeline_name: str) -> int:
-    target = pipeline_name.strip().lower()
-    candidates: List[Tuple[int, str]] = []
+def find_pipeline_ids(cfg: AmoConfig, names: List[str]) -> Dict[str, int]:
+    """Резолвит список названий воронок в {name -> pipeline_id} за один запрос."""
+    targets = {n.strip().lower(): n for n in names}
+    result: Dict[str, int] = {}
     for p in iter_pipelines(cfg):
         pid = p.get("id")
-        name = (p.get("name") or "").strip()
-        if not isinstance(pid, int) or not name:
+        pname = (p.get("name") or "").strip()
+        if not isinstance(pid, int) or not pname:
             continue
-        if name.strip().lower() == target:
-            return pid
-        if target in name.lower():
-            candidates.append((pid, name))
-    if candidates:
-        # pick first fuzzy match
-        return candidates[0][0]
-    raise RuntimeError(f"Pipeline not found by name: {pipeline_name!r}")
+        key = pname.lower()
+        if key in targets:
+            result[targets[key]] = pid
+    missing = set(names) - set(result)
+    if missing:
+        raise RuntimeError(f"Воронки не найдены: {missing}")
+    return result
 
 
 def get_leads_by_pipeline(cfg: AmoConfig, pipeline_id: int, limit: int = 5, offset: int = 0) -> List[Dict[str, Any]]:
@@ -261,9 +270,8 @@ def is_template_common_note(note: Dict[str, Any]) -> bool:
 
 def main():
     cfg = load_config()
-    pipeline_id = find_pipeline_id(cfg, "Предквалификация")
-    # Берём вторые 5 сделок (6–10) по updated_at desc, чтобы потестить на других
-    leads_short = get_leads_by_pipeline(cfg, pipeline_id, limit=5, offset=5)
+    pipeline_ids = find_pipeline_ids(cfg, TARGET_PIPELINES)
+    print(f"Целевые воронки: { {n: pid for n, pid in pipeline_ids.items()} }")
 
     pipelines_map, statuses_map = load_pipeline_and_status_maps(cfg)
     users_map = load_users_map(cfg)
@@ -274,98 +282,98 @@ def main():
     lead_notes_rows: List[Dict[str, Any]] = []
     contact_notes_rows: List[Dict[str, Any]] = []
 
-    for lead in leads_short:
-        lead_id = int(lead["id"])
-        full = get_lead_with_contacts(cfg, lead_id)
-        contact_ids = [int(c.get("id")) for c in (full.get("_embedded", {}).get("contacts", []) or []) if c.get("id")]
-        contact_names = [get_contact_name(cfg, cid, contact_name_cache) for cid in contact_ids] if contact_ids else []
+    for pipeline_name, pipeline_id in pipeline_ids.items():
+        leads_short = get_leads_by_pipeline(cfg, pipeline_id, limit=5)
+        print(f"  [{pipeline_name}] (id={pipeline_id}): получено {len(leads_short)} сделок")
 
-        row = {
-            "lead_id": lead_id,
-            "lead_name": full.get("name"),
-            "pipeline_id": full.get("pipeline_id"),
-             "pipeline_name": pipelines_map.get(full.get("pipeline_id") or 0, ""),
-            "status_id": full.get("status_id"),
-            "status_name": statuses_map.get(full.get("status_id") or 0, ""),
-            "responsible_user_id": full.get("responsible_user_id"),
-            "responsible_user_name": users_map.get(full.get("responsible_user_id") or 0, ""),
-            "created_at": full.get("created_at"),
-            "updated_at": full.get("updated_at"),
-            "loss_reason_id": full.get("loss_reason_id"),
-            "loss_reason_name": loss_reasons_map.get(full.get("loss_reason_id") or 0, ""),
-            "contact_ids": ",".join(str(x) for x in contact_ids),
-            "contact_names": ",".join(contact_names),
-        }
-        for label, fid in LEAD_CUSTOM_FIELDS.items():
-            row[f"cf:{label}({fid})"] = extract_custom_field_value(full, fid)
+        for lead in leads_short:
+            lead_id = int(lead["id"])
+            full = get_lead_with_contacts(cfg, lead_id)
+            contact_ids = [int(c.get("id")) for c in (full.get("_embedded", {}).get("contacts", []) or []) if c.get("id")]
+            contact_names = [get_contact_name(cfg, cid, contact_name_cache) for cid in contact_ids] if contact_ids else []
 
-        leads_rows.append(row)
+            row = {
+                "lead_id": lead_id,
+                "lead_name": full.get("name"),
+                "pipeline_id": full.get("pipeline_id"),
+                "pipeline_name": pipelines_map.get(full.get("pipeline_id") or 0, ""),
+                "status_id": full.get("status_id"),
+                "status_name": statuses_map.get(full.get("status_id") or 0, ""),
+                "responsible_user_id": full.get("responsible_user_id"),
+                "responsible_user_name": users_map.get(full.get("responsible_user_id") or 0, ""),
+                "created_at": full.get("created_at"),
+                "updated_at": full.get("updated_at"),
+                "loss_reason_id": full.get("loss_reason_id"),
+                "loss_reason_name": loss_reasons_map.get(full.get("loss_reason_id") or 0, ""),
+                "contact_ids": ",".join(str(x) for x in contact_ids),
+                "contact_names": ",".join(contact_names),
+            }
+            for label, fid in LEAD_CUSTOM_FIELDS.items():
+                row[f"cf:{label}({fid})"] = extract_custom_field_value(full, fid)
 
-        # notes of lead
-        notes = get_lead_notes(cfg, lead_id)
-        for n in notes:
-            ntype = (n.get("note_type") or "").lower()
-            if ntype in ("lead_auto_created", "service_message"):
-                # игнорируем чисто служебные заметки
-                continue
-            if is_template_common_note(n):
-                # пропускаем шаблонные сценарии диалога
-                continue
-            params = n.get("params") or {}
-            lead_notes_rows.append(
-                {
-                    "lead_id": lead_id,
-                    "note_id": n.get("id"),
-                    "note_type": n.get("note_type"),
-                    "created_at": n.get("created_at"),
-                    "created_by": n.get("created_by"),
-                    "responsible_user_id": n.get("responsible_user_id"),
-                    "params.link": params.get("link"),
-                    "has_recording": bool(params.get("link")) if ntype in ("call_in", "call_out") else False,
-                    "recording_source": "lead" if (ntype in ("call_in", "call_out") and params.get("link")) else "",
-                    "params.text_preview": shorten(params.get("text") or ""),
-                    "is_transcript_like": (
-                        (n.get("note_type") or "").lower() == "common"
-                        and any(
-                            k in (params.get("text") or "").lower()
-                            for k in ["расшифров", "результат анализа", "текст звонка", "резюме звонка"]
-                        )
-                    ),
-                    "is_email": (n.get("note_type") or "").lower() == "amomail_message",
-                }
-            )
+            leads_rows.append(row)
 
-        # notes of contacts (mango/jivo/chat)
-        for cid in contact_ids:
-            cnotes = get_contact_notes(cfg, int(cid))
-            for cn in cnotes:
-                params = cn.get("params") or {}
-                txt = params.get("text") or ""
-                contact_notes_rows.append(
+            notes = get_lead_notes(cfg, lead_id)
+            for n in notes:
+                ntype = (n.get("note_type") or "").lower()
+                if ntype in ("lead_auto_created", "service_message"):
+                    continue
+                if is_template_common_note(n):
+                    continue
+                params = n.get("params") or {}
+                lead_notes_rows.append(
                     {
                         "lead_id": lead_id,
-                        "contact_id": int(cid),
-                        "note_id": cn.get("id"),
-                        "note_type": cn.get("note_type"),
-                        "created_at": cn.get("created_at"),
-                        "created_by": cn.get("created_by"),
-                        "responsible_user_id": cn.get("responsible_user_id"),
-                        "source_guess": (
-                            "mango_text"
-                            if is_mango_text_note(cn)
-                            else ("jivosite" if is_jivo_note(cn) else "")
+                        "note_id": n.get("id"),
+                        "note_type": n.get("note_type"),
+                        "created_at": n.get("created_at"),
+                        "created_by": n.get("created_by"),
+                        "responsible_user_id": n.get("responsible_user_id"),
+                        "params.link": params.get("link"),
+                        "has_recording": bool(params.get("link")) if ntype in ("call_in", "call_out") else False,
+                        "recording_source": "lead" if (ntype in ("call_in", "call_out") and params.get("link")) else "",
+                        "params.text_preview": shorten(params.get("text") or ""),
+                        "is_transcript_like": (
+                            (n.get("note_type") or "").lower() == "common"
+                            and any(
+                                k in (params.get("text") or "").lower()
+                                for k in ["расшифров", "результат анализа", "текст звонка", "резюме звонка"]
+                            )
                         ),
-                        "has_recording": bool(params.get("link")),
-                        "recording_source": "contact" if params.get("link") else "",
-                        "params.text_preview": shorten(txt),
+                        "is_email": (n.get("note_type") or "").lower() == "amomail_message",
                     }
                 )
 
-        time.sleep(0.2)
+            for cid in contact_ids:
+                cnotes = get_contact_notes(cfg, int(cid))
+                for cn in cnotes:
+                    params = cn.get("params") or {}
+                    txt = params.get("text") or ""
+                    contact_notes_rows.append(
+                        {
+                            "lead_id": lead_id,
+                            "contact_id": int(cid),
+                            "note_id": cn.get("id"),
+                            "note_type": cn.get("note_type"),
+                            "created_at": cn.get("created_at"),
+                            "created_by": cn.get("created_by"),
+                            "responsible_user_id": cn.get("responsible_user_id"),
+                            "source_guess": (
+                                "mango_text"
+                                if is_mango_text_note(cn)
+                                else ("jivosite" if is_jivo_note(cn) else "")
+                            ),
+                            "has_recording": bool(params.get("link")),
+                            "recording_source": "contact" if params.get("link") else "",
+                            "params.text_preview": shorten(txt),
+                        }
+                    )
+
+            time.sleep(0.2)
 
     out_dir = Path("output")
     out_dir.mkdir(exist_ok=True)
-    out_path = out_dir / "prequal_5_leads.xlsx"
+    out_path = out_dir / "pipeline_leads_export.xlsx"
 
     with pd.ExcelWriter(out_path, engine="openpyxl") as writer:
         pd.DataFrame(leads_rows).to_excel(writer, index=False, sheet_name="leads")
