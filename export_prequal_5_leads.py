@@ -28,6 +28,18 @@ LEAD_CUSTOM_FIELDS = {
     "Квалификация ЗАДАЧИ": 719320,
     "Кто обращается": 719240,
     "Почему закрыли сделку?": 703756,
+    "Продукт/услуга": 712434,
+    "Канал обращения": 578803,
+    "Источник узнавания": 586723,
+    "Источник лида": 578821,
+    "Цель обращения": 704952,
+}
+
+CONTACT_CUSTOM_FIELDS = {
+    "Учетная система": 715302,
+    "Тип бизнеса": 717874,
+    "Должность клиента": 38067,
+    "Продукт Клеверенс": 721692,
 }
 
 
@@ -149,6 +161,16 @@ def get_contact_name(cfg: AmoConfig, contact_id: int, cache: Dict[int, str]) -> 
     cache[contact_id] = name
     return name
 
+
+def get_contact_data(cfg: AmoConfig, contact_id: int, cache: Dict[int, Dict[str, Any]]) -> Dict[str, Any]:
+    """Возвращает полные данные контакта по id с кэшированием."""
+    if contact_id in cache:
+        return cache[contact_id]
+    data = get_json(cfg, f"/api/v4/contacts/{contact_id}")
+    cache[contact_id] = data
+    return data
+
+
 def load_pipeline_and_status_maps(cfg: AmoConfig) -> Tuple[Dict[int, str], Dict[int, str]]:
     """
     Возвращает:
@@ -214,6 +236,28 @@ def extract_custom_field_value(lead: Dict[str, Any], field_id: int) -> str:
     return ""
 
 
+def extract_contact_custom_field_values(
+    cfg: AmoConfig,
+    contact_ids: List[int],
+    field_id: int,
+    contact_cache: Dict[int, Dict[str, Any]],
+) -> str:
+    """
+    Собирает значения кастомного поля по всем контактам сделки.
+    Возвращает уникальные непустые значения через '; '.
+    """
+    values: List[str] = []
+    seen = set()
+    for cid in contact_ids:
+        cdata = get_contact_data(cfg, cid, contact_cache)
+        raw = extract_custom_field_value(cdata, field_id).strip()
+        if not raw or raw in seen:
+            continue
+        seen.add(raw)
+        values.append(raw)
+    return "; ".join(values)
+
+
 def is_mango_text_note(note: Dict[str, Any]) -> bool:
     if (note.get("note_type") or "").lower() == "extended_service_message":
         return True
@@ -277,6 +321,7 @@ def main():
     users_map = load_users_map(cfg)
     loss_reasons_map = load_loss_reasons_map(cfg)
     contact_name_cache: Dict[int, str] = {}
+    contact_data_cache: Dict[int, Dict[str, Any]] = {}
 
     leads_rows: List[Dict[str, Any]] = []
     lead_notes_rows: List[Dict[str, Any]] = []
@@ -295,6 +340,7 @@ def main():
             row = {
                 "lead_id": lead_id,
                 "lead_name": full.get("name"),
+                "deal_amount": full.get("price"),
                 "pipeline_id": full.get("pipeline_id"),
                 "pipeline_name": pipelines_map.get(full.get("pipeline_id") or 0, ""),
                 "status_id": full.get("status_id"),
@@ -310,6 +356,13 @@ def main():
             }
             for label, fid in LEAD_CUSTOM_FIELDS.items():
                 row[f"cf:{label}({fid})"] = extract_custom_field_value(full, fid)
+            for label, fid in CONTACT_CUSTOM_FIELDS.items():
+                row[f"contact_cf:{label}({fid})"] = extract_contact_custom_field_values(
+                    cfg,
+                    contact_ids,
+                    fid,
+                    contact_data_cache,
+                )
 
             leads_rows.append(row)
 
